@@ -1,5 +1,5 @@
 // Guarda la interfaz para que abra sin conexión; las búsquedas siempre van a las fuentes públicas en vivo.
-const CACHE = 'verificador-v2';
+const CACHE = 'verificador-v3';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'apellidos.json', 'manifest.json', 'lib/leaflet.js', 'lib/leaflet.css',
   'lib/images/marker-icon.png', 'lib/images/marker-shadow.png', 'lib/images/layers.png', 'lib/images/layers-2x.png', 'icons/icon-192.png', 'icons/favicon.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));

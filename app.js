@@ -57,7 +57,7 @@ const DIRS = new Set('N S E W NE NW SE SW'.split(' '));
 function parseInput(raw) {
   let s = raw.trim().replace(/\s+/g, ' ');
   let unit = null;
-  const um = s.match(/(?:,\s*|\s+)(?:(?:apt|apartment|apto|apartamento|depto|unit|ste|suite)(?=[\s.#\d-]|$)\.?|#)\s*#?\s*([a-z0-9][a-z0-9-]*)/i);
+  const um = s.match(/(?:,\s*|\s+)(?:(?:apt|apartment|apto|apartamento|depto|unit|ste|suite)(?=[\s.#\d-]|$)\.?|#)\s*#?\s*(?:(?:unit|apt|no)\.?\s+)?([a-z0-9][a-z0-9-]*)/i);
   if (um) { unit = um[1].toUpperCase(); s = (s.slice(0, um.index) + s.slice(um.index + um[0].length)).replace(/\s+,/g, ',').trim(); }
   let first = s.split(',')[0].trim();
   // Unidad sin palabra clave al final de la calle: "7165 Cross St T4", "100 Main St 2B"
@@ -72,12 +72,29 @@ function parseInput(raw) {
   const nm = first.match(/^(\d+)[A-Za-z]?\s+(.+)$/);
   const house = nm ? parseInt(nm[1], 10) : null;
   const street = nm ? nm[2] : first;
-  return { raw, clean: s, unit, house, street, streetKey: streetKey(street) };
+  const rest = s.includes(',') ? s.slice(first.length) : s.replace(/^\s*\d+\S*/, '');
+  const zm = rest.match(/\b(2\d{4})(?:-\d{4})?\b(?!.*\b2\d{4}\b)/);
+  return { raw, clean: s, unit, house, street, streetKey: streetKey(street), streetType: streetType(street), zip: zm ? zm[1] : null };
 }
 
 function streetKey(st) {
   return String(st || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/)
     .filter(w => w && !SUFIJOS.has(w) && !DIRS.has(w)).join(' ');
+}
+// Tipo de calle normalizado (ST, AVE, PL, TER…): 54th Pl y 54th Ave son calles distintas
+const TYPE_NORM = { STREET: 'ST', ROAD: 'RD', AVENUE: 'AVE', AV: 'AVE', BOULEVARD: 'BLVD', DRIVE: 'DR', LANE: 'LN', COURT: 'CT', PLACE: 'PL', TERRACE: 'TER', CIRCLE: 'CIR', PARKWAY: 'PKWY', HIGHWAY: 'HWY', SQUARE: 'SQ', TRAIL: 'TRL', CROSSING: 'XING', ALLEY: 'ALY', GREEN: 'GRN' };
+const normType = t => { t = String(t || '').toUpperCase().replace(/\./g, '').trim(); return TYPE_NORM[t] || t || null; };
+function streetType(st) {
+  const w = String(st || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
+  for (let i = 1; i < w.length; i++) if (SUFIJOS.has(w[i])) return normType(w[i]);
+  return null;
+}
+// ¿Es el mismo nombre de calle? Por palabras completas (OAK ≠ OAKVIEW)
+function sameName(key, name) {
+  const a = streetKey(name).split(' ').filter(Boolean), b = String(key || '').split(' ').filter(Boolean);
+  if (!a.length || !b.length) return 0;
+  if (a.join(' ') === b.join(' ')) return 2;
+  return a.every(x => b.includes(x)) || b.every(x => a.includes(x)) ? 1 : 0;
 }
 // Subunidades que no son viviendas (estacionamiento, bodegas, garajes)
 const NOT_DWELLING = /PARK|PKG|GARAGE|GAR\b|STOR|SPC|SPACE|CABANA|SLIP|LOCKER|^P-?\d+$|^P$|^PS-?\d+$|^GS-?\d+$|^(G|T|B|S|ST|PK|GA)-\d*$|-$/i;
@@ -198,7 +215,7 @@ const CONDADOS = {
 
 // ---------- Maryland: MD iMAP (SDAT) ----------
 const MD_PTS = 'https://mdgeodata.md.gov/imap/rest/services/PlanningCadastre/MD_PropertyData/MapServer/0/query';
-const MD_FIELDS = 'ACCTID,JURSCODE,ADDRESS,STRTNUM,STRTDIR,STRTNAM,STRTTYP,STRTUNT,CITY,ZIPCODE,OOI,RESITYP,DESCLU,BLDG_UNITS,BLDG_STORY,YEARBLT,OWNADD1,OWNADD2,OWNCITY,OWNSTATE,OWNERZIP,SDATWEBADR,DESCSTYL,DESCBLDG';
+const MD_FIELDS = 'ACCTID,JURSCODE,ADDRESS,STRTNUM,STRTDIR,STRTNAM,STRTTYP,STRTUNT,CITY,ZIPCODE,OOI,RESITYP,DESCLU,BLDG_UNITS,BLDG_STORY,YEARBLT,OWNADD1,OWNADD2,OWNCITY,OWNSTATE,OWNERZIP,SDATWEBADR,DESCSTYL,DESCBLDG,TRADATE,CONSIDR1';
 const RESITYP = { SF: 'Casa (unifamiliar)', TH: 'Townhouse', CN: 'Condominio (unidades con dueños individuales)', AP: 'Edificio de apartamentos (renta)', MH: 'Casa móvil', CA: 'Cooperativa' };
 
 function envelope(lat, lon, m) {
@@ -212,14 +229,25 @@ async function arcQuery(url, params) {
   return d.features || [];
 }
 
+// Qué tan bien coincide una cuenta con la dirección escrita (0 = otra calle)
+function addrRank(a, p, g) {
+  const gp = g?.matched ? parseInput(String(g.matched)) : {};
+  const n = sameName(p.streetKey || gp.streetKey, a.STRTNAM ?? a.STREET_NAME);
+  if (!n) return 0;
+  let s = n * 10;
+  const want = p.streetType || gp.streetType, typ = normType(a.STRTTYP ?? a.STREET_TYPE);
+  if (want && typ) s += want === typ ? 5 : -4;
+  const zip = p.zip || gp.zip, z = String(a.ZIPCODE ?? a.ZIP5 ?? '').slice(0, 5);
+  if (zip && z) s += zip === z ? 2 : -1;
+  return Math.max(s, 1);
+}
+
 async function mdProperty(g, p) {
   const geo = { geometryType: 'esriGeometryEnvelope', inSR: 4326, spatialRel: 'esriSpatialRelIntersects', outSR: 4326 };
   let feats = [];
   if (p.house) {
     feats = await arcQuery(MD_PTS, { ...geo, geometry: envelope(g.lat, g.lon, 450), where: `STRTNUM = ${p.house}`, outFields: MD_FIELDS, returnGeometry: 'true' });
-    const key = p.streetKey;
-    const byStreet = feats.filter(f => key && streetKey(f.attributes.STRTNAM) && key.includes(streetKey(f.attributes.STRTNAM)));
-    feats = byStreet.length ? byStreet : [];
+    feats = feats.filter(f => f._rank = addrRank(f.attributes, p, g));
   }
   let viaParcel = false;
   if (!feats.length) {
@@ -240,14 +268,19 @@ async function mdProperty(g, p) {
   // Una parcela vecina con otro número no es esta dirección
   if (nearest && p.house && !feats.some(f => f.attributes.STRTNUM === p.house)) return null;
   feats.forEach(f => f._d = f.geometry ? distM(g, { lat: f.geometry.y, lon: f.geometry.x }) : 9e9);
-  feats.sort((a, b) => a._d - b._d);
+  // Primero la que coincide en nombre, tipo de calle y código postal; luego la más cercana
+  // A igual dirección, la cuenta con vivienda gana a una franja de terreno sin casa (misma dirección, otra cuenta)
+  const bld = a => (a.RESITYP || +a.YEARBLT > 0) ? 1 : 0;
+  feats.sort((a, b) => (b._rank || 0) - (a._rank || 0) || bld(b.attributes) - bld(a.attributes) || a._d - b._d);
   const main = feats[0].attributes;
+  const sameSt = a => a.STRTNUM === main.STRTNUM && a.STRTNAM === main.STRTNAM && (a.STRTTYP || '') === (main.STRTTYP || '') && (a.STRTDIR || '') === (main.STRTDIR || '');
 
   // Todas las cuentas con el mismo número y calle (condominios = una cuenta por unidad)
-  let siblings = feats.map(f => f.attributes).filter(a => a.STRTNUM === main.STRTNUM && a.STRTNAM === main.STRTNAM);
+  let siblings = feats.map(f => f.attributes).filter(sameSt);
   if (main.STRTNUM && main.STRTNAM) {
     const all = await arcQuery(MD_PTS, {
-      where: `STRTNUM = ${main.STRTNUM} AND STRTNAM = ${sqlStr(main.STRTNAM)} AND JURSCODE = ${sqlStr(main.JURSCODE)}` + (main.ZIPCODE ? ` AND ZIPCODE = ${sqlStr(main.ZIPCODE)}` : ''),
+      where: `STRTNUM = ${main.STRTNUM} AND STRTNAM = ${sqlStr(main.STRTNAM)} AND JURSCODE = ${sqlStr(main.JURSCODE)}` + (main.ZIPCODE ? ` AND ZIPCODE = ${sqlStr(main.ZIPCODE)}` : '')
+        + (main.STRTTYP ? ` AND STRTTYP = ${sqlStr(main.STRTTYP)}` : '') + (main.STRTDIR ? ` AND STRTDIR = ${sqlStr(main.STRTDIR)}` : ''),
       outFields: MD_FIELDS, resultRecordCount: 2000,
     }).catch(() => []);
     if (all.length) siblings = all.map(f => f.attributes);
@@ -270,16 +303,37 @@ async function arcPost(url, params) {
 }
 
 // Unidades de una dirección de edificio concreta (p. ej. 2322 Blueridge Ave)
-async function mdAddressPoint(jur, num, street) {
+// near = punto del geocodificador; want = { streetType, zip } de lo que escribió el usuario.
+// La búsqueda es por condado: "13100 Piscataway Rd" y "13100 Piscataway Dr" existen a 2.4 km. Se agrupa por calle
+// exacta (tipo + código postal) y se queda la que coincide con lo escrito y está cerca del punto.
+async function mdAddressPoint(jur, num, street, near, want) {
   const L = MDA_LAYER[jur]; if (L == null || !num || !street) return null;
   const s = mdaSchema(L);
+  const typF = L === 18 ? 'STTYPUSPS' : 'St_PosTyp', zipF = L === 18 ? 'ZIPCODE' : 'Post_Code';
   const name = streetKey(street) || String(street).toUpperCase();
-  const f = await arcQuery(MDA + L + '/query', { where: `${s.num} = ${num} AND UPPER(${s.name}) = ${sqlStr(name)}`, outFields: `${s.addr},${s.unit}`, resultRecordCount: 2000, returnGeometry: 'true', outSR: 4326 });
+  const q = nm => arcQuery(MDA + L + '/query', { where: `${s.num} = ${num} AND UPPER(${s.name}) = ${sqlStr(nm)}`, outFields: `${s.addr},${s.unit},${typF},${zipF}`, resultRecordCount: 2000, returnGeometry: 'true', outSR: 4326 });
+  let f = await q(name);
+  // Escrita sin comas ("5021 54th Pl Hyattsville MD"): probar con la calle que normalizó el geocodificador
+  const alt = near?.matched ? parseInput(String(near.matched)).streetKey : '';
+  if (!f.length && alt && alt !== name) f = await q(alt);
   if (!f.length) return null;
-  const pt = f.find(x => !normUnit(x.attributes[s.unit]))?.geometry || f[0].geometry;
-  return { units: [...new Set(f.map(x => normUnit(x.attributes[s.unit])).filter(isDwelling))].sort(sortUnits), lat: pt?.y, lon: pt?.x };
+  const groups = new Map();
+  f.forEach(x => { const a = x.attributes; const k = normType(a[typF]) + '|' + String(a[zipF] || '').trim().slice(0, 5); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); });
+  want = want || {};
+  const cands = [...groups.values()].map(g => {
+    const a = g[0].attributes, pt = (g.find(x => !normUnit(x.attributes[s.unit])) || g[0]).geometry;
+    const d = near?.lat && pt ? distM(near, { lat: pt.y, lon: pt.x }) : 0;
+    const typ = normType(a[typF]), zip = String(a[zipF] || '').trim().slice(0, 5);
+    let sc = 0;
+    if (want.streetType && typ) sc += want.streetType === typ ? 5 : -5;
+    if (want.zip && zip) sc += want.zip === zip ? 2 : -2;
+    return { g, pt, d, sc };
+  }).filter(c => !near?.lat || c.d < 1500).sort((a, b) => b.sc - a.sc || a.d - b.d);
+  const best = cands[0]; if (!best) return null;
+  const pt = best.pt;
+  return { units: [...new Set(best.g.map(x => normUnit(x.attributes[s.unit])).filter(isDwelling))].sort(sortUnits), lat: pt?.y, lon: pt?.x };
 }
-async function mdAddressUnits(jur, num, street) { return (await mdAddressPoint(jur, num, street))?.units || []; }
+async function mdAddressUnits(jur, num, street, near, want) { return (await mdAddressPoint(jur, num, street, near, want))?.units || []; }
 
 // Todas las direcciones con unidades dentro de la parcela (complejos de apartamentos con varios edificios)
 async function mdComplexUnits(jur, acct) {
@@ -295,7 +349,7 @@ async function mdComplexUnits(jur, acct) {
 
 // ---------- Montgomery: dueño (MC Atlas, Montgomery Planning) y rentas con licencia (DHCA) ----------
 const MCA = 'https://mcmaps.org/server11/rest/services/Overlays/MCAtlas_Property_Points/MapServer/0/query';
-const MCA_FIELDS = 'TAX_NO,PREMISE_ADDR_HOUSENO,PREMISE_ADDR_STREET,CONDO_UNIT_NO,OWNERS_NAME,OWNERS_NAME2,OWNERS_OCCUPANCY,NO_DWELLINGS,NO_STORIES';
+const MCA_FIELDS = 'TAX_NO,PREMISE_ADDR_HOUSENO,PREMISE_ADDR_STREET,CONDO_UNIT_NO,OWNERS_NAME,OWNERS_NAME2,OWNERS_OCCUPANCY,NO_DWELLINGS,NO_STORIES,OWNERS_ADDR1,OWNERS_ADDR2,OWNERS_CITY,OWNERS_STATE,OWNERS_ZIP,TRANSFER_DATE,SALES_PRICE,LOAD_DATE';
 const DHCA = 'https://mcmaps.org/server11/rest/services/Overlays/DHCA_Licensed_Rentals/MapServer/0/query';
 
 async function mcOwners(md) {
@@ -572,7 +626,7 @@ const SDAT_COUNTY = { '16': 'MONTGOMERY COUNTY', '17': "PRINCE GEORGE'S COUNTY",
 
 // ---------- Prince George's: nombre del dueño ----------
 const PG_URL = 'https://gis.princegeorgescountymd.gov/arcgis/rest/services/DPIE/SERVICES4PLS/MapServer/19/query';
-const PG_FIELDS = 'ACCOUNT,OWNER_NAME,ICO_NAME,MAIL_STREET,MAIL_CITY,MAIL_STATE,MAIL_ZIP5,HOUSE_NUMBER,UNIT,STREET_NAME,STREET_TYPE,CITY,DWELLING_TYPE,DWELLING_UNITS,CONDO_UNIT_NUMBER,RESIDENTIAL_IND,TENANCY_CODE';
+const PG_FIELDS = 'ACCOUNT,OWNER_NAME,ICO_NAME,MAIL_STREET,MAIL_CITY,MAIL_STATE,MAIL_ZIP5,HOUSE_NUMBER,UNIT,STREET_NAME,STREET_TYPE,CITY,DWELLING_TYPE,DWELLING_UNITS,CONDO_UNIT_NUMBER,RESIDENTIAL_IND,TENANCY_CODE,ZIP5,TRANSFER_DATE,SALES_PRICE';
 
 async function pgOwners(g, p, md) {
   const num = md?.main?.STRTNUM || p.house;
@@ -586,12 +640,18 @@ async function pgOwners(g, p, md) {
     // HOUSE_NUMBER viene con ceros a la izquierda ("005501")
     const padded = String(num).padStart(6, '0');
     feats = await arcQuery(PG_URL, { ...geo, geometry: envelope(g.lat, g.lon, 500), where: `HOUSE_NUMBER = ${sqlStr(padded)} OR HOUSE_NUMBER = ${sqlStr(String(num))}`, outFields: PG_FIELDS, resultRecordCount: 2000 }).catch(() => []);
-    const key = md?.main?.STRTNAM ? streetKey(md.main.STRTNAM) : p.streetKey;
-    feats = feats.filter(f => key && streetKey(f.attributes.STREET_NAME) && (key.includes(streetKey(f.attributes.STREET_NAME)) || streetKey(f.attributes.STREET_NAME).includes(key)));
+    // Misma calle Y mismo tipo (54TH PL ≠ 54TH AVE); si la cuenta de SDAT ya la tenemos, solo esa calle exacta
+    const m = md?.main;
+    const want = m?.STRTNAM ? { streetKey: streetKey(m.STRTNAM), streetType: normType(m.STRTTYP), zip: m.ZIPCODE ? String(m.ZIPCODE).slice(0, 5) : null } : p;
+    feats.forEach(f => f._rank = addrRank(f.attributes, want, null));
+    const best = Math.max(0, ...feats.map(f => f._rank));
+    feats = feats.filter(f => f._rank && f._rank === best);
   }
   const seen = new Set(out.map(f => f.attributes.ACCOUNT));
   feats = [...out, ...feats.filter(f => !seen.has(f.attributes.ACCOUNT))];
-  if (!feats.length) feats = await arcQuery(PG_URL, { geometry: `${g.lon},${g.lat}`, geometryType: 'esriGeometryPoint', inSR: 4326, spatialRel: 'esriSpatialRelIntersects', outFields: PG_FIELDS });
+  // Parcela que contiene el punto: solo si es la misma casa o un complejo de apartamentos (no la casa del vecino)
+  if (!feats.length) feats = (await arcQuery(PG_URL, { geometry: `${g.lon},${g.lat}`, geometryType: 'esriGeometryPoint', inSR: 4326, spatialRel: 'esriSpatialRelIntersects', outFields: PG_FIELDS }))
+    .filter(f => !num || +f.attributes.HOUSE_NUMBER === +num || (f.attributes.DWELLING_UNITS || 0) > 4);
   return feats.map(f => f.attributes);
 }
 
@@ -761,7 +821,7 @@ async function lookup(raw, hint) {
   };
   if (st === '24') {
     // Punto del edificio en la base del 911 (más preciso que el del Censo, que cae sobre la calle)
-    const ap = p.house ? await mdAddressPoint(FIPS_JUR[r.fips], p.house, p.street).catch(() => null) : null;
+    const ap = p.house ? await mdAddressPoint(FIPS_JUR[r.fips], p.house, p.street, r.geo, p).catch(() => null) : null;
     if (ap) { r.addrUnits = ap.units; if (ap.units.length) r.sources.push('Numeración: direcciones 911 de Maryland (MD_Addressing)'); }
     const gProp = ap?.lat ? { lat: ap.lat, lon: ap.lon } : r.geo;
     r.pt = gProp;
@@ -784,7 +844,7 @@ async function lookup(raw, hint) {
     const bNum = p.house || r.md?.main?.STRTNUM;
     const bStreet = p.house ? p.street : r.md?.main?.STRTNAM;
     const sub = [];
-    if (!ap || jur !== FIPS_JUR[r.fips]) sub.push(mdAddressUnits(jur, bNum, bStreet).then(u => { r.addrUnits = u; if (u.length) r.sources.push('Numeración: direcciones 911 de Maryland (MD_Addressing)'); }).catch(e => r.errors.push('Numeración: ' + e.message)));
+    if (!ap || jur !== FIPS_JUR[r.fips]) sub.push(mdAddressUnits(jur, bNum, bStreet, gProp, { streetType: r.md?.main?.STRTTYP ? normType(r.md.main.STRTTYP) : streetType(bStreet), zip: r.md?.main?.ZIPCODE ? String(r.md.main.ZIPCODE).slice(0, 5) : null }).then(u => { r.addrUnits = u; if (u.length) r.sources.push('Numeración: direcciones 911 de Maryland (MD_Addressing)'); }).catch(e => r.errors.push('Numeración: ' + e.message)));
     if (r.md && (r.md.main.RESITYP === 'AP' || (r.md.main.BLDG_UNITS || 0) > 4)) {
       sub.push(Promise.all([mdComplexUnits(jur, r.md.main.ACCTID), mdCommunity(r.md, gProp).then(accts => Promise.all(accts.map(a => mdComplexUnits(jur, a).catch(() => []))))]).then(async ([c0, more]) => {
         const seen = new Set(c0.map(b => b.addr)); const c = [...c0];
@@ -880,6 +940,8 @@ function summarize(r) {
     s.ownerMail = [m.OWNADD1, m.OWNADD2, [m.OWNCITY, m.OWNSTATE, m.OWNERZIP].filter(Boolean).join(' ')].filter(Boolean).join(', ');
     s.ownerLives = m.OOI === 'H' ? true : (m.OOI === 'N' ? false : null);
     s.sdat = sdatInfo(m);
+    if (m.TRADATE && /^\d{8}$/.test(String(m.TRADATE))) s.saleDate = String(m.TRADATE);
+    if (m.CONSIDR1 > 0) s.salePrice = m.CONSIDR1;
     s.key = 'MD' + m.ACCTID;
     if (s.units.length) s.key = 'MDB' + m.JURSCODE + m.STRTNUM + m.STRTNAM;
 
@@ -896,12 +958,23 @@ function summarize(r) {
       s.owner = [o.OWNERS_NAME, o.OWNERS_NAME2].filter(Boolean).join(' / ');
       if (o.OWNERS_OCCUPANCY === 'H') s.ownerLives = true; else if (o.OWNERS_OCCUPANCY === 'N') s.ownerLives = false;
       if (!s.stories && o.NO_STORIES) s.stories = o.NO_STORIES;
+      // Dirección postal y venta del mismo registro del condado (se actualiza a diario), no de la copia estatal
+      const mail = [o.OWNERS_ADDR1, o.OWNERS_ADDR2, [o.OWNERS_CITY, o.OWNERS_STATE, o.OWNERS_ZIP].filter(Boolean).join(' ')].filter(x => x && x.trim()).join(', ');
+      if (mail) s.ownerMail = mail;
+      if (o.TRANSFER_DATE) s.saleDate = new Date(o.TRANSFER_DATE).toISOString().slice(0, 10).replace(/-/g, '');
+      if (o.SALES_PRICE > 0) s.salePrice = o.SALES_PRICE;
+      if (o.LOAD_DATE) s.ownerAsOf = o.LOAD_DATE;
+      s.ownerSrc = 'Montgomery County (MC Atlas, datos SDAT)';
     }
     if (r.mc?.units?.length) {
       const map = new Map(s.units.map(u => [u.id, u]));
+      // Misma unidad = misma cuenta de impuestos (el condado escribe "21-101" y el estado "UNIT 101")
+      const byAcct = new Map(s.units.filter(u => u.acct).map(u => [String(u.acct).slice(4), u]));
       r.mc.units.forEach(a => {
-        const id = normUnit(a.CONDO_UNIT_NO); if (!isDwelling(id)) return;
-        const u = map.get(id) || { id };
+        let u = byAcct.get(String(a.TAX_NO));
+        let id = u?.id || normUnit(a.CONDO_UNIT_NO).replace(new RegExp('^' + m.STRTNUM + '-(?=.)'), '');
+        if (!isDwelling(id)) return;
+        u = u || map.get(id) || { id };
         u.owner = [a.OWNERS_NAME, a.OWNERS_NAME2].filter(Boolean).join(' / ');
         if (a.OWNERS_OCCUPANCY === 'H') u.ownerLives = true; else if (a.OWNERS_OCCUPANCY === 'N') u.ownerLives = false;
         map.set(id, u);
@@ -961,16 +1034,28 @@ function summarize(r) {
   if (r.pg?.length) {
     const num = r.md?.main?.STRTNUM || p.house;
     const byUnit = r.pg.filter(a => a.UNIT || a.CONDO_UNIT_NUMBER);
-    const first = r.pg.find(a => !(a.UNIT || a.CONDO_UNIT_NUMBER)) || r.pg[0];
+    const acct = r.md?.main?.ACCTID ? String(r.md.main.ACCTID).slice(4) : null;
+    const first = (acct && r.pg.find(a => a.ACCOUNT === acct)) || r.pg.find(a => !(a.UNIT || a.CONDO_UNIT_NUMBER)) || r.pg[0];
+    if (first.TRANSFER_DATE && /^\d{8}$/.test(first.TRANSFER_DATE)) s.saleDate = first.TRANSFER_DATE;
+    if (first.SALES_PRICE > 0) s.salePrice = first.SALES_PRICE;
+    s.ownerSrc = "Prince George's County (datos SDAT)";
     s.owner = [first.OWNER_NAME, first.ICO_NAME ? 'c/o ' + first.ICO_NAME : ''].filter(Boolean).join(' ');
-    if (s.ownerLives == null && first.MAIL_STREET) s.ownerLives = String(first.MAIL_STREET).toUpperCase().startsWith(String(first.HOUSE_NUMBER).trim() + ' ');
-    s.ownerMail = s.ownerMail || [first.MAIL_STREET, first.MAIL_CITY, first.MAIL_STATE, first.MAIL_ZIP5].filter(Boolean).join(', ');
+    if (s.ownerLives == null && first.MAIL_STREET) s.ownerLives = String(first.MAIL_STREET).toUpperCase().startsWith(String(+first.HOUSE_NUMBER) + ' ');
+    // El registro del condado es más reciente que la copia estatal (MD iMAP): su dirección postal manda
+    const pgMail = [first.MAIL_STREET, first.MAIL_CITY, first.MAIL_STATE, first.MAIL_ZIP5].filter(Boolean).join(', ');
+    if (pgMail) s.ownerMail = pgMail;
+    if (s.saleDate && r.md?.main?.TRADATE && s.saleDate !== String(r.md.main.TRADATE) && first.MAIL_STREET)
+      s.ownerLives = String(first.MAIL_STREET).toUpperCase().startsWith(String(+first.HOUSE_NUMBER) + ' ');
     if (!s.unitCount && first.DWELLING_UNITS) s.unitCount = first.DWELLING_UNITS;
     if (byUnit.length > 1) {
       const map = new Map(s.units.map(u => [u.id, u]));
       byUnit.forEach(a => {
-        const id = normUnit(a.UNIT || a.CONDO_UNIT_NUMBER); if (!isDwelling(id)) return; const u = map.get(id) || { id }; u.owner = a.OWNER_NAME;
-        if (u.ownerLives == null && a.MAIL_STREET) u.ownerLives = String(a.MAIL_STREET).toUpperCase().startsWith(String(a.HOUSE_NUMBER).trim() + ' ');
+        const byA = s.units.find(x => x.acct && String(x.acct).slice(4) === a.ACCOUNT);
+        const id = byA?.id || normUnit(a.UNIT || a.CONDO_UNIT_NUMBER); if (!isDwelling(id)) return;
+        // PG a veces trae el número cortado ("2-B 20" para 201…204): si el mismo número sale en varias cuentas, no es una unidad real
+        if (!byA && byUnit.filter(b => normUnit(b.UNIT || b.CONDO_UNIT_NUMBER) === id).length > 1) return;
+        const u = byA || map.get(id) || { id }; u.owner = a.OWNER_NAME;
+        if (u.ownerLives == null && a.MAIL_STREET) u.ownerLives = String(a.MAIL_STREET).toUpperCase().startsWith(String(+a.HOUSE_NUMBER) + ' ');
         map.set(id, u);
       });
       s.units = [...map.values()];
@@ -1204,6 +1289,18 @@ function renderResult(r) {
   const s = r.s, p = r.parsed;
   const note = loadNote(s.key) || {};
   let ownerHtml;
+  const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  const fdate = d => { d = String(d || ''); return /^\d{8}$/.test(d) ? `${+d.slice(6)} ${MESES[+d.slice(4, 6) - 1]} ${d.slice(0, 4)}` : ''; };
+  function saleHtml(s) {
+    if (!s.saleDate && !s.ownerSrc) return '';
+    const d = s.saleDate, days = d ? (Date.now() - Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6))) / 864e5 : null;
+    const asOf = s.ownerAsOf ? fdate(new Date(s.ownerAsOf).toISOString().slice(0, 10).replace(/-/g, '')) : '';
+    const recent = days != null && days < 120;
+    return `<div>Última venta</div><div>${d ? `<b>${fdate(d)}</b>` : '—'}${s.salePrice > 100 ? ` · $${Math.round(s.salePrice).toLocaleString('en-US')}` : ''}
+      ${recent ? ' <span class="pill warn">Venta reciente</span>' : ''}
+      <div class="muted" style="font-size:12px">${s.ownerSrc ? 'Fuente: ' + esc(s.ownerSrc) : ''}${asOf ? ' · actualizado ' + asOf : ''}.
+      ${recent ? ' Si en el buzón aparece otro nombre, puede ser el dueño anterior o el nuevo: las escrituras tardan 1–3 meses en llegar al registro.' : ' El registro cambia cuando se registra una venta; quien vive ahí puede ser inquilino.'}</div></div>`;
+  }
   if (s.owner) ownerHtml = `<b>${esc(titleCase(s.owner))}</b>`;
   else if (s.condoOwners) ownerHtml = `<b>Condominio:</b> cada unidad tiene su propio dueño (${s.condoOwners} con nombre en la tabla de abajo)`;
   else if (r.md) {
@@ -1277,6 +1374,7 @@ function renderResult(r) {
     <div class="kv">
       <div>Dueño</div><div>${ownerHtml} ${lives} ${!isMulti && s.ownerEs ? esPill(s.ownerEs) : ''}</div>
       <div>Correo del dueño</div><div>${esc(titleCase(s.ownerMail) || '—')}</div>
+      ${saleHtml(s)}
       ${s.parcelAddress ? `<div>Cuenta</div><div>Parte de la propiedad <b>${esc(titleCase(s.parcelAddress))}</b>${s.complexUnits ? ` (${s.complexUnits} unidades en total)` : ''}</div>` : ''}
       ${rentalHtml}
     </div></section>
