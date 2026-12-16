@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f2742">
+<title>Verificador de Direcciones</title>
+<link rel="stylesheet" href="lib/leaflet.css">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/favicon.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Verificador">
+<meta name="format-detection" content="telephone=no">
+<link rel="stylesheet" href="styles.css?v=5">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">📍</span><div><h1>Verificador de Direcciones</h1>
+  <p class="sub">Montgomery County MD y condados vecinos · datos públicos</p></div></div>
+</header>
+
+<nav class="tabs">
+  <button class="tab active" data-tab="una">Una dirección</button>
+  <button class="tab" data-tab="lista">Lista</button>
+  <button class="tab" data-tab="notas">Mis notas</button>
+</nav>
+
+<main>
+  <section id="tab-una" class="panel active">
+    <form id="f-una" autocomplete="off">
+      <input id="addr" type="text" placeholder="Escribe una dirección · Ej: 2322 Blueridge Ave, Silver Spring" required>
+      <button type="submit">Buscar</button>
+      <button type="button" id="btn-gps" class="sec" title="Usar mi ubicación">📍 Donde estoy</button>
+    </form>
+    <div id="res-una"></div>
+  </section>
+
+  <section id="tab-lista" class="panel">
+    <p class="hint">Pega una dirección por línea (máx. 200). Se procesan una por una.</p>
+    <textarea id="lista" rows="8" placeholder="123 Main St, Rockville, MD&#10;456 Oak Ave, Silver Spring, MD"></textarea>
+    <div class="row">
+      <button id="btn-lista">Procesar lista</button>
+      <button id="btn-csv" class="sec" disabled>Descargar CSV</button>
+      <span id="prog"></span>
+    </div>
+    <div id="res-lista"></div>
+  </section>
+
+  <section id="tab-notas" class="panel">
+    <div class="row">
+      <button id="btn-notas-csv" class="sec">Exportar notas (CSV)</button>
+      <button id="btn-notas-json" class="sec">Respaldo (JSON)</button>
+      <label class="sec filebtn">Restaurar<input type="file" id="in-notas" accept=".json" hidden></label>
+    </div>
+    <div id="res-notas"></div>
+  </section>
+</main>
+
+<footer>
+  Fuentes públicas: Censo de EE.UU. (geocodificador, ACS vía Census Reporter y Censo 2020 por manzana), MD iMAP/SDAT y direcciones 911 de Maryland,
+  Montgomery Planning (MC Atlas), DHCA Montgomery (licencias de renta e inspecciones de vivienda), Prince George's County GIS,
+  DC GIS (OTR y Master Address Repository), Fairfax County GIS, Esri World Geocoder (verificación de cada apartamento), OpenStreetMap. Mapa: imágenes de Esri y OpenStreetMap.
+  Cada apartamento se compara entre la base 911, las inspecciones del condado y Esri: ✓ = confirmado por 2 o más fuentes.
+  El español es una estimación estadística, no un dato de cada persona.
+</footer>
+<script src="lib/leaflet.js"></script>
+<script src="app.js?v=5"></script>
+<script>if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !window.Capacitor) navigator.serviceWorker.register('sw.js').catch(() => {});</script>
+</body>
+</html>
